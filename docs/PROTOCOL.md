@@ -82,6 +82,6 @@ rows and 15 columns, empty positions included.
 - **Bar colors**, by row from the top: green, green, yellow, yellow, red, red; or magenta to red, or that reversed; or one
   color. `wheel` turns around the center of the keyboard and `cycle` changes all keys at once, both 5 degrees per tick.
 - **Rings**: 8 rings around the 8th key of the 3rd row; how many are lit follows the loudness of a single sample, which
-  makes them flicker. The hue drops 45 degrees per ring and moves outwards.
+  makes them flicker. The hue drops 45 degrees per ring and moves outwards, but stands still in silence.
 - **Volume**: AJAZZ's effects stay almost dark when the player's volume is low. Ours raise quiet music; at normal volume
   they are left alone.

@@ -449,7 +449,7 @@ def grad(t, colors=None):
 
 
 def hue(degrees):
-    return tuple(round(255 * c) for c in colorsys.hsv_to_rgb(degrees / 360 % 1, 1, 1))
+    return tuple(int(255 * c) for c in colorsys.hsv_to_rgb(degrees / 360 % 1, 1, 1))
 
 
 STYLES = ("meter", "center", "spectrum", "pulse", "bars", "rings")  # bars, rings: AJAZZ's own, see docs/PROTOCOL.md
@@ -516,7 +516,7 @@ class VendorMusic:
         self.window[:256] = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(256) / 256)
         self.farthest = max(self.distance(r, c) for r in range(6) for c in range(15))
         self.count = math.ceil(self.farthest)
-        self.reach = self.wave = self.turn = 0  # rings lit now; ring colors 0..1; moving colors in ticks
+        self.reach = self.wave = self.base = self.turn = 0  # rings lit now; ring colors 0..1 twice; moving colors in ticks
         self.owed = 0.0
         self.peak = 0.0  # loudest recent rms
 
@@ -545,8 +545,10 @@ class VendorMusic:
         np = self.np
         sound = np.repeat(heard.reshape(-1, 2).mean(1), 2) * 1200 * gain
         self.turn += 1
-        self.wave = (self.wave + 0.03) % 1
         loud = int(abs(sound[256]))
+        if loud:  # the ring colors stand still in silence and start again at 0
+            self.wave = self.wave + 0.03 if self.wave + 0.03 < 1 else 0
+            self.base = self.base + 0.005 if self.base + 0.005 < 1 else 0
         share = max(2, loud * 11 / 256) / 11 if loud else 0
         self.reach = max(2, min(self.count, int(self.count * share))) if loud else 0
 
@@ -569,13 +571,12 @@ class VendorMusic:
         self.heights = np.array(h)
 
     def ring_color(self, row, col):
-        base = self.turn * 0.005
         if not self.reach:
             return 0, 0, 0
         if (row, col) == self.CENTER:
-            return hue(360 * base)
+            return hue(int(360 * self.base))
         ring = int(self.distance(row, col) / self.farthest * (self.count - 0.01))
-        return hue(360 * ((self.wave - ring / self.count) % 1 + base)) if ring < self.reach else (0, 0, 0)
+        return hue(int(360 * ((self.wave - ring / self.count) % 1 + self.base))) if ring < self.reach else (0, 0, 0)
 
     def moving_color(self, colors, row, col):
         angle = math.degrees(math.atan2(10 * row - 25, 17 * col - 128)) if colors == "wheel" else 0
@@ -946,6 +947,12 @@ def selftest_vendor(np, grid):
     v.tick(np.full(512, 0.1), 1)
     rings = render("rings", grid, None, vendor=v)
     assert v.reach == 3 and rings[KEYS["y"]] != off and rings[KEYS["esc"]] == off  # y is next to the center
+    v, waves = VendorMusic(), []
+    for level in [0.1] * 34 + [0] * 3:
+        v.tick(np.full(512, level), 1)
+        waves.append(v.wave)
+    assert waves.count(0) == 4 and waves[-4:] == [0] * 4  # starts again at 0, and stands still in silence
+
     # the same audio gives the same bars however it is cut into frames, and silence turns everything off
     t = (6000 * np.sin(2 * np.pi * 300 * np.arange(44100) / 44100)).astype("<i2")
     a, b = VendorMusic(), VendorMusic()
