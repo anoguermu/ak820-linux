@@ -594,7 +594,7 @@ class App(QMainWindow):
         self.music_style, self.music_pal = QButtonGroup(self), QButtonGroup(self)
         for i, name in enumerate(ak820.STYLES):
             self.music_style.addButton(QPushButton(name.title(), checkable=True), i)
-        for i, t in enumerate(("Classic", "Rainbow", "Custom")):
+        for i, t in enumerate(("Classic", "Rainbow", "Custom", "Reversed", "Wheel", "Cycle")):
             self.music_pal.addButton(QRadioButton(t), i)
         self.music_style.button(0).setChecked(True)
         self.music_pal.button(0).setChecked(True)
@@ -614,7 +614,8 @@ class App(QMainWindow):
                                         ("Sensitivity", hbox(self.music_sens, n)))):
             form.addWidget(QLabel(txt), r, 0)
             form.addLayout(row, r, 1)
-        v.addWidget(QLabel("Spectrum needs numpy. Changes apply while the music mode is running.", objectName="muted"))
+        v.addWidget(QLabel("Bars and Rings copy AJAZZ's own app (Rings has its own colors). They, Spectrum, Wheel and Cycle need numpy.\n"
+                           "Changes apply while the music mode is running.", objectName="muted"))
         self.music_style.buttonClicked.connect(self.update_music_opts)
         self.music_pal.buttonClicked.connect(self.update_music_opts)
         self.music_sens.valueChanged.connect(self.update_music_opts)
@@ -627,7 +628,7 @@ class App(QMainWindow):
         # replaced whole, so the music thread always reads a consistent dict
         self.music_opts = dict(style=ak820.STYLES[self.music_style.checkedId()],
                                gain=(self.music_sens.value() + 1) / 3,  # slider 0..5 -> 0.33..2
-                               colors=(None, "rainbow", tuple(self.music_colors))[pal])
+                               colors=(None, "rainbow", tuple(self.music_colors), "reversed", "wheel", "cycle")[pal])
 
     def pick_music_color(self, i):
         c = self.pick_color(self.music_colors[i], "Music color")

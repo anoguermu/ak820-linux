@@ -67,3 +67,18 @@ Both use output reports without a report ID. A command is one or more packets of
 `10`, `23`, `32` and `34` were tested on firmware 1.16; `32` comes from the web driver's own code. The rest is not tested
 here, and comes from [ak820pro-modder](https://github.com/wsclx/ak820pro-modder)
 (firmware 1.07) and [ak820-screen](https://github.com/fromagge/ak820-screen) (firmware 1.16), which did.
+
+## AJAZZ's music effects
+
+What the `bars` and `rings` styles do, learned by running the Windows add-on of AJAZZ's web driver (`Music.exe`, version
+of 2026) and recording the colors it computes. No code was copied. It works in ticks of about 1/64 s on a matrix of 6
+rows and 15 columns, empty positions included.
+
+- **Sound**: mono, but only the first half of every 10 ms packet, pairs of samples averaged. 512 samples, the older half
+  under a Hann window.
+- **Bars**: 64 FFT bins of 86 Hz, bass left, treble lifted. Height = `0.5 log10(1.1 m) + 0.9 m`, at most 1. A bar jumps
+  up at once, falls by 20 % per tick, and is averaged with its neighbors (half a key to each side).
+- **Bar colors**, by row from the top: green, green, yellow, yellow, red, red; or magenta to red, or that reversed; or one
+  color. `wheel` turns around the center of the keyboard and `cycle` changes all keys at once, both 5 degrees per tick.
+- **Rings**: 8 rings around the 8th key of the 3rd row; how many are lit follows the loudness of a single sample, which
+  makes them flicker. The hue drops 45 degrees per ring and moves outwards.

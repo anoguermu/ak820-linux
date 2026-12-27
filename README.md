@@ -37,7 +37,8 @@ your app menu? [Gear Lever](https://flathub.org/apps/it.mijorus.gearlever) or
 - **Per-key colors**: click keys to paint them
 - **Screen**: preview and send images, GIFs and Telegram WebM stickers (up to 140 frames) to the 0.85" 128×128 display
 - **Clock**: sync the screen clock to your PC
-- **Music mode**: the keys react to whatever your PC is playing (level meter, center, spectrum or beat pulse)
+- **Music mode**: the keys react to whatever your PC is playing (level meter, center, spectrum, beat pulse, or
+  the bars and rings of AJAZZ's own Windows program)
 - **Profiles** in the GUI, and a command line for scripts
 
 | Per-key colors | Screen | Music |
@@ -90,8 +91,8 @@ ak820 screen picture.gif                      # also png/jpg; --fit pad keeps th
 ak820 screen sticker.webm --fit pad           # Telegram VP9 video, black background
 ak820 time                                    # sync the clock
 ak820 music -g 1.5                            # react to the system audio until Ctrl-C; -g = sensitivity
-ak820 music --style spectrum --colors rainbow # styles: meter center spectrum pulse
-ak820 music --style pulse --colors ff0080-00ffff   # colors: classic, rainbow, or two colors
+ak820 music --style spectrum --colors rainbow # styles: meter center spectrum pulse bars rings
+ak820 music --style pulse --colors ff0080-00ffff   # or rainbow, reversed, wheel, cycle, or classic
 ak820 info                                    # cable or dongle, and the keyboard's firmware version
 ak820 setup                                   # install the udev rule (only needed once)
 ak820 --version
@@ -163,7 +164,7 @@ The USB protocol was recovered by reverse engineering the vendor's Windows confi
 [docs/PROTOCOL.md](docs/PROTOCOL.md). The dongle's protocol was documented first by
 [ak820-mac](https://github.com/gha-projects/ak820-mac) and [ak820ctl](https://github.com/DarkTiengo/ak820ctl).
 Not implemented: key remapping and macros.
-Music styles are this project's own, not the vendor's.
+The bars and rings music styles behave like AJAZZ's Windows program; the other styles are this project's own.
 
 ## Contributors
 

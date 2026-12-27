@@ -6,7 +6,7 @@ Protocol recovered from the vendor's DeviceDriver.exe v1.0.0.5:
   - screen data: 4096-byte output reports on the vendor interface (usage page 0xff68)
   - through the dongle: 32-byte output reports on its vendor interface (usage page 0xff60); effects and clock only
 """
-import argparse, array, colorsys, fcntl, glob, os, select, shutil, subprocess, sys, time
+import argparse, array, colorsys, fcntl, glob, math, os, select, shutil, subprocess, sys, time
 
 __version__ = "0.5.0"
 
@@ -424,8 +424,22 @@ def key_grid():
     return {idx: (i / (len(r) - 1), j / (len(rows) - 1)) for j, r in enumerate(rows) for i, idx in enumerate(r)}
 
 
+def key_cells():
+    """light_index -> (row, column) in the 6 x 15 matrix of AJAZZ's own music effects (ISO layout, with its gaps)."""
+    gaps, cells = {KEYS["z"], KEYS["space"], KEYS["ralt"]}, {}
+    for j, row in enumerate(key_rows()):
+        col = 0
+        for idx in row:
+            col += 2 * (idx in gaps)
+            cells[idx] = j, col
+            col += 1
+    return cells
+
+
 def grad(t, colors=None):
-    """t 0..1 -> rgb. colors: None = green->yellow->red, "rainbow", or a (from_rgb, to_rgb) pair."""
+    """t 0..1 -> rgb. colors: None = green->yellow->red, "rainbow", "reversed" (rainbow) or a (from_rgb, to_rgb) pair."""
+    if colors == "reversed":
+        t, colors = 1 - t, "rainbow"
     if colors == "rainbow":
         return tuple(int(255 * c) for c in colorsys.hsv_to_rgb(0.8 * t, 1, 1))
     if colors:
@@ -434,28 +448,132 @@ def grad(t, colors=None):
     return min(255, int(510 * t)), min(255, int(510 * (1 - t))), 0
 
 
-STYLES = ("meter", "center", "spectrum", "pulse")
+def hue(degrees):
+    return tuple(round(255 * c) for c in colorsys.hsv_to_rgb(degrees / 360 % 1, 1, 1))
+
+
+STYLES = ("meter", "center", "spectrum", "pulse", "bars", "rings")  # bars, rings: AJAZZ's own, see docs/PROTOCOL.md
+MOVING = ("wheel", "cycle")  # colors that turn with time
 BANDS = 16    # spectrum columns
-FRAME = 1 / 30  # seconds per music frame at best; the 0xff13 firmware needs ~60 ms
+FRAME = 1 / 40  # seconds per music frame at best; the 0xff13 firmware needs ~60 ms
 TILT = 0.15   # spectrum: boost per band so treble isn't always lower than bass (music falls ~3 dB/octave)
 
 
-def render(style, grid, colors, level=0.0, bands=(), pulse=(0.0, 0.0)):
-    """One music frame {light_index: rgb}. level 0..1; bands: BANDS values 0..1; pulse: (strength 0..1, color t)."""
-    if style == "pulse":
-        k, t = pulse
-        c = tuple(int(v * k) for v in grad(t, colors))
-        return {i: c for i in grid}
+def render(style, grid, colors, level=0.0, bands=(), pulse=(0.0, 0.0), vendor=None):
+    """One music frame {light_index: rgb}. level 0..1; bands: BANDS values 0..1; pulse: (strength 0..1, color t);
+    vendor: the VendorMusic that bars, rings and the moving colors come from."""
+    if style == "rings":
+        return {i: vendor.ring_color(*cell) for i, cell in vendor.cells.items()}
+    k, t = pulse
     out = {}
     for i, (x, y) in grid.items():
-        if style == "spectrum":  # column = band (bass left), rows fill from the bottom
+        if style == "bars":
+            row, col = vendor.cells[i]
+            h, lit = 1 - y, vendor.heights[col * 17] > BAR_ROWS[row]
+        elif style == "pulse":
+            h, lit = t, True
+        elif style == "spectrum":  # column = band (bass left), rows fill from the bottom
             h = 1 - y
             lit = bands[round(x * (len(bands) - 1))] > h * 0.9 + 0.05
         else:  # meter fills left->right, center fills outwards
             h = abs(x - 0.5) * 2 if style == "center" else x
             lit = h < level
-        out[i] = grad(h, colors) if lit else (0, 0, 0)
+        if not lit:
+            out[i] = 0, 0, 0
+            continue
+        if colors in MOVING:
+            c = vendor.moving_color(colors, *vendor.cells[i])
+        elif style == "bars" and colors is None:
+            c = ((255, 0, 0), (255, 255, 0), (0, 255, 0))[int(h * 2.9)]
+        elif style == "bars" and colors in ("rainbow", "reversed"):
+            c = hue(300 * (h if colors == "rainbow" else 1 - h))
+        else:
+            c = grad(h, colors)
+        out[i] = tuple(int(v * k) for v in c) if style == "pulse" else c
     return out
+
+
+BAR_ROWS = [(57 - 10 * row) / 64 for row in range(6)]  # a key lights when its bar is higher than this
+
+
+class VendorMusic:
+    """AJAZZ's own music effects, written from the behavior of its Windows program (MusicPlug.exe) and compared with
+    its output. State advances in ticks of TICK seconds; feed it 16-bit mono samples at RATE."""
+    TICK, RATE = 1 / 64, 44100
+    PACKET, USED = 441, 222  # it only listens to the first half of every 10 ms, which gives the bars their lively treble
+    CENTER = 2, 7            # row, column where the rings start
+
+    def __init__(self):
+        try:
+            import numpy as np
+        except ImportError:
+            sys.exit("the bars and rings styles and the wheel and cycle colors need numpy "
+                     "(Fedora: python3-numpy, Debian/Ubuntu: python3-numpy)")
+        self.np, self.cells = np, key_cells()
+        self.heights = np.zeros(256)  # bar heights 0..1, low to high notes; 17 per key column
+        self.window = np.ones(512)
+        self.window[:256] = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(256) / 256)
+        self.farthest = max(self.distance(r, c) for r in range(6) for c in range(15))
+        self.count = math.ceil(self.farthest)
+        self.reach = self.wave = self.turn = 0  # rings lit now; ring colors 0..1; moving colors in ticks
+        self.owed = 0.0
+
+    def distance(self, row, col):
+        return math.hypot(row - self.CENTER[0], col - self.CENTER[1])
+
+    def hear(self, pcm, end):
+        """The newest 512 samples it would hold once `end` samples have been played; pcm ends at sample len(pcm)."""
+        end -= end % self.PACKET
+        return self.np.concatenate([pcm[end - self.PACKET * n:][:self.USED] for n in (3, 2, 1)])[-512:]
+
+    def advance(self, seconds, pcm, played, gain):
+        """Run the ticks that fit in `seconds`. pcm: at least 4096 samples (int16), the last one being number `played`."""
+        self.owed = min(self.owed + seconds / self.TICK, 4)
+        x = pcm / 32768
+        skew = played % self.PACKET - len(x) % self.PACKET  # so packets keep their place as the audio moves on
+        x = x[-skew % self.PACKET:]
+        while self.owed >= 1:
+            self.owed -= 1
+            self.tick(self.hear(x, len(x) - int(int(self.owed) * self.TICK * self.RATE)), gain)
+
+    def tick(self, heard, gain):
+        np = self.np
+        sound = np.repeat(heard.reshape(-1, 2).mean(1), 2) * 1200 * gain
+        self.turn += 1
+        self.wave = (self.wave + 0.03) % 1
+        loud = int(abs(sound[256]))
+        share = max(2, loud * 11 / 256) / 11 if loud else 0
+        self.reach = max(2, min(self.count, int(self.count * share))) if loud else 0
+
+        f = np.fft.rfft(sound * self.window) / 512
+        size = np.abs(f[:64])
+        size[0] = math.hypot(f[1].real, f[256].real)
+        size *= 0.04 + np.arange(64) / 256  # treble is weaker in music, so lift it
+        new = np.minimum(1, 0.5 * np.log10(np.maximum(1.1 * size, 1e-9)) + 0.9 * size)
+        h = np.maximum(self.heights * 0.8, np.maximum(new, 0).repeat(4)).tolist()  # jump up, fall slowly
+        for i in range(8):  # smooth in place, first from both ends, then left to right
+            h[i], h[255 - i] = sum(h[:9 + i]) / (9 + i), sum(h[247 - i:]) / (9 + i)
+        total = sum(h[:17])
+        for i in range(8, 248):
+            mean = total / 17
+            total += mean - h[i]
+            h[i] = mean
+            if i < 247:
+                total += h[i + 9] - h[i - 8]
+        self.heights = np.array(h)
+
+    def ring_color(self, row, col):
+        base = self.turn * 0.005
+        if not self.reach:
+            return 0, 0, 0
+        if (row, col) == self.CENTER:
+            return hue(360 * base)
+        ring = int(self.distance(row, col) / self.farthest * (self.count - 0.01))
+        return hue(360 * ((self.wave - ring / self.count) % 1 + base)) if ring < self.reach else (0, 0, 0)
+
+    def moving_color(self, colors, row, col):
+        angle = math.degrees(math.atan2(10 * row - 25, 17 * col - 128)) if colors == "wheel" else 0
+        return hue(angle + 5 * self.turn)
 
 
 def rms(pcm):
@@ -488,6 +606,7 @@ def music(kb, opts=lambda: {}, stop=lambda: False):
         sys.exit("music needs parec (Fedora: pulseaudio-utils, Debian/Ubuntu: pulseaudio-utils)")
     fd, buf, grid = rec.stdout.fileno(), b"", key_grid()
     peak, shown, bpeak, bshown = 0.05, 0.0, 1.0, [0.0] * BANDS
+    vendor, played = None, 0
     avg, k, t, last_beat, last = 0.0, 0.0, 0.0, 0.0, time.monotonic() - FRAME
     os.set_blocking(fd, False)
     try:
@@ -501,6 +620,7 @@ def music(kb, opts=lambda: {}, stop=lambda: False):
                 chunk = os.read(fd, 65536)
                 if not chunk:
                     sys.exit("parec stopped (no audio server?)")
+                played += len(chunk)
                 buf = (buf + chunk)[-8192:]  # newest ~93 ms; older audio is already stale
             except BlockingIOError:
                 pass
@@ -520,7 +640,11 @@ def music(kb, opts=lambda: {}, stop=lambda: False):
             else:
                 k *= fade
             avg += (level - avg) * (1 - 0.9 ** steps)
-            kb.live(render(style, grid, colors, shown, bshown, (k, t)))
+            if style in ("bars", "rings") or colors in MOVING:
+                vendor = vendor or VendorMusic()
+                whole = buf[:len(buf) - played % 2].rjust(8192, b"\0")
+                vendor.advance(steps * 0.06, vendor.np.frombuffer(whole[len(whole) % 2:], "<i2"), played // 2, gain)
+            kb.live(render(style, grid, colors, shown, bshown, (k, t), vendor))
             time.sleep(max(0, start + FRAME - time.monotonic()))  # the web-driver firmware takes ~12 ms
     finally:
         rec.terminate()
@@ -612,14 +736,14 @@ def hexrgb(s):
 
 
 def palette(s):
-    """--colors value -> grad() colors: classic -> None, rainbow, or RRGGBB-RRGGBB -> pair of rgb."""
-    if s in ("classic", "rainbow"):
+    """--colors value -> render() colors: classic -> None, a name, or RRGGBB-RRGGBB -> pair of rgb."""
+    if s in ("classic", "rainbow", "reversed", *MOVING):
         return None if s == "classic" else s
     try:
         c1, c2 = s.split("-")
         return hexrgb(c1), hexrgb(c2)
     except ValueError:
-        raise argparse.ArgumentTypeError(f"{s!r}: use classic, rainbow or RRGGBB-RRGGBB")
+        raise argparse.ArgumentTypeError(f"{s!r}: use classic, rainbow, reversed, wheel, cycle or RRGGBB-RRGGBB")
 
 
 def main():
@@ -646,9 +770,11 @@ def main():
     mu.add_argument("-g", "--gain", type=float, default=1.0, help="sensitivity (default 1.0)")
     mu.add_argument("--style", choices=STYLES, default="meter",
                     help="meter: fills left->right, center: fills outwards, spectrum: equalizer (needs numpy), "
-                         "pulse: whole keyboard flashes on beats")
+                         "pulse: whole keyboard flashes on beats, "
+                         "bars and rings: as in AJAZZ's Windows program (need numpy)")
     mu.add_argument("--colors", type=palette, default="classic",
-                    help="classic (green->yellow->red), rainbow, or two colors RRGGBB-RRGGBB")
+                    help="classic (green->yellow->red), rainbow, reversed (rainbow), wheel or cycle (they move, need numpy), "
+                         "or two colors RRGGBB-RRGGBB; rings has its own")
     sub.add_parser("info", help="show how the keyboard is connected and its firmware version")
     sub.add_parser("setup", help="allow your user to open the keyboard (installs a udev rule, asks for your password)")
     sub.add_parser("selftest", help="check packet builders (no keyboard needed)")
@@ -759,9 +885,42 @@ def selftest():
         b = spectrum(tone)
         assert len(b) == BANDS and b.index(max(b)) == next(i for i in range(BANDS) if 40 * 400 ** ((i + 1) / BANDS) > 1000)
     assert rms(b"") == 0 and abs(rms(array.array("h", [32767, -32767]).tobytes()) - 1) < 0.001
+    cells = key_cells()
+    assert len(set(cells.values())) == len(KEYS) and max(cells.values()) == (5, 13)
+    assert [cells[KEYS[k]] for k in ("esc", "home", "z", "up", "space")] == [(0, 0), (1, 14), (4, 3), (4, 14), (5, 5)]
+    if numpy:
+        selftest_vendor(numpy, grid)
     selftest_dongle()
     selftest_web()
     print("selftest ok")
+
+
+def selftest_vendor(np, grid):
+    """Bars and rings against what AJAZZ's Windows program computes for the same sound."""
+    off = (0, 0, 0)
+    v = VendorMusic()
+    for _ in range(3):
+        v.tick(0.05 * np.sin(2 * np.pi * 2000 * np.arange(512) / v.RATE), 1)
+    theirs = [0, 0, 0, 0, 0.01, 0.33, 0.57, 0.12, 0.02, 0, 0, 0, 0, 0, 0]  # bar height per key column
+    assert np.abs(v.heights[::17][:15] - theirs).max() < 0.08, v.heights[::17]
+    bars = render("bars", grid, None, vendor=v)
+    assert bars[KEYS["v"]] == (255, 0, 0) and bars[KEYS["6"]] == off == bars[KEYS["lctrl"]]  # low rows are red
+    assert v.moving_color("cycle", 0, 0) == v.moving_color("cycle", 5, 13) == hue(5 * v.turn)
+
+    v.tick(np.full(512, 0.1), 1)
+    rings = render("rings", grid, None, vendor=v)
+    assert v.reach == 3 and rings[KEYS["y"]] != off and rings[KEYS["esc"]] == off  # y is next to the center
+    # the same audio gives the same bars however it is cut into frames, and silence turns everything off
+    t = (6000 * np.sin(2 * np.pi * 300 * np.arange(44100) / 44100)).astype("<i2")
+    a, b = VendorMusic(), VendorMusic()
+    for n in range(8192, 40000, 1378):  # two ticks at a time
+        a.advance(2 * a.TICK, t[n - 4096:n], n, 1)
+        b.advance(b.TICK, t[n - 4096 - 689:n - 689], n - 689, 1)
+        b.advance(b.TICK, t[n - 4096:n], n, 1)
+    assert np.abs(a.heights - b.heights).max() < 0.15 and a.heights.max() > 0.5
+    for _ in range(64):
+        a.advance(a.TICK, np.zeros(4096, "<i2"), 0, 1)
+    assert not any(any(c) for st in ("bars", "rings") for c in render(st, grid, None, vendor=a).values())
 
 
 def selftest_web():
