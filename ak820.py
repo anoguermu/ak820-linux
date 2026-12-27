@@ -546,11 +546,12 @@ class VendorMusic:
         self.reach = max(2, min(self.count, int(self.count * share))) if loud else 0
 
         f = np.fft.rfft(sound * self.window) / 512
-        size = np.abs(f[:64])
-        size[0] = math.hypot(f[1].real, f[256].real)
-        size *= 0.04 + np.arange(64) / 256  # treble is weaker in music, so lift it
+        real, imag = f[:64].real, f[:64].imag
+        real[0], imag[0] = f[1].real, f[256].real
+        lift = 0.04 + np.arange(128) / 512  # treble is weaker in music
+        size = np.hypot(real * lift[::2], imag * lift[1::2])
         new = np.minimum(1, 0.5 * np.log10(np.maximum(1.1 * size, 1e-9)) + 0.9 * size)
-        h = np.maximum(self.heights * 0.8, np.maximum(new, 0).repeat(4)).tolist()  # jump up, fall slowly
+        h = np.maximum(self.heights[::4] * 0.8, np.maximum(new, 0)).repeat(4).tolist()  # jump up, fall slowly
         for i in range(8):  # smooth in place, first from both ends, then left to right
             h[i], h[255 - i] = sum(h[:9 + i]) / (9 + i), sum(h[247 - i:]) / (9 + i)
         total = sum(h[:17])
@@ -901,8 +902,8 @@ def selftest_vendor(np, grid):
     v = VendorMusic()
     for _ in range(3):
         v.tick(0.05 * np.sin(2 * np.pi * 2000 * np.arange(512) / v.RATE), 1)
-    theirs = [0, 0, 0, 0, 0.01, 0.33, 0.57, 0.12, 0.02, 0, 0, 0, 0, 0, 0]  # bar height per key column
-    assert np.abs(v.heights[::17][:15] - theirs).max() < 0.08, v.heights[::17]
+    theirs = [0, 0, 0, 0, 0.0109, 0.3284, 0.5749, 0.1194, 0.0175, 0.0022, 0.0002, 0, 0, 0, 0]  # bar height per key column
+    assert np.abs(v.heights[::17][:15] - theirs).max() < 1e-4, v.heights[::17]
     bars = render("bars", grid, None, vendor=v)
     assert bars[KEYS["v"]] == (255, 0, 0) and bars[KEYS["6"]] == off == bars[KEYS["lctrl"]]  # low rows are red
     assert v.moving_color("cycle", 0, 0) == v.moving_color("cycle", 5, 13) == hue(5 * v.turn)

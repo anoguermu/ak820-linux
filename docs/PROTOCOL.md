@@ -77,7 +77,8 @@ rows and 15 columns, empty positions included.
 - **Sound**: mono, but only the first half of every 10 ms packet, pairs of samples averaged. 512 samples, the older half
   under a Hann window.
 - **Bars**: 64 FFT bins of 86 Hz, bass left, treble lifted. Height = `0.5 log10(1.1 m) + 0.9 m`, at most 1. A bar jumps
-  up at once, falls by 20 % per tick, and is averaged with its neighbors (half a key to each side).
+  up at once, falls by 20 % per tick, and is averaged with its neighbors (half a key to each side). Each bin fills 4
+  columns, and only the first of them remembers its height. With the same samples, `bars` computes the same heights.
 - **Bar colors**, by row from the top: green, green, yellow, yellow, red, red; or magenta to red, or that reversed; or one
   color. `wheel` turns around the center of the keyboard and `cycle` changes all keys at once, both 5 degrees per tick.
 - **Rings**: 8 rings around the 8th key of the 3rd row; how many are lit follows the loudness of a single sample, which
