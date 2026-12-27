@@ -406,15 +406,21 @@ def live_packet(colors):
     return b"".join(bytes([i, *rgb]) for i, rgb in sorted(colors.items())[:128]).ljust(512, b"\0")
 
 
-def key_grid():
-    """light_index -> (x, y): position 0..1 in its row (left->right) and row 0..1 (top->bottom)."""
-    # ponytail: rank in the row, not physical position (space counts as one key); use key widths if it looks off
+def key_rows():
+    """[[light_index, ...] per row], top to bottom, left to right."""
     rows, row = [], []
     for name, idx in KEYS.items():
         row.append(idx)
         if name in ROW_ENDS:
             rows.append(row)
             row = []
+    return rows
+
+
+def key_grid():
+    """light_index -> (x, y): position 0..1 in its row (left->right) and row 0..1 (top->bottom)."""
+    # ponytail: rank in the row, not physical position (space counts as one key); use key widths if it looks off
+    rows = key_rows()
     return {idx: (i / (len(r) - 1), j / (len(rows) - 1)) for j, r in enumerate(rows) for i, idx in enumerate(r)}
 
 
