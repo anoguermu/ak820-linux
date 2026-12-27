@@ -502,6 +502,7 @@ class VendorMusic:
     TICK, RATE = 1 / 64, 44100
     PACKET, USED = 441, 222  # it only listens to the first half of every 10 ms, which gives the bars their lively treble
     CENTER = 2, 7            # row, column where the rings start
+    QUIET, LOUD, BOOST = 0.1, 0.2, 80  # not AJAZZ's: music whose loudest rms is under QUIET is raised towards LOUD
 
     def __init__(self):
         try:
@@ -517,6 +518,7 @@ class VendorMusic:
         self.count = math.ceil(self.farthest)
         self.reach = self.wave = self.turn = 0  # rings lit now; ring colors 0..1; moving colors in ticks
         self.owed = 0.0
+        self.peak = 0.0  # loudest recent rms
 
     def distance(self, row, col):
         return math.hypot(row - self.CENTER[0], col - self.CENTER[1])
@@ -532,6 +534,9 @@ class VendorMusic:
         x = pcm / 32768
         skew = played % self.PACKET - len(x) % self.PACKET  # so packets keep their place as the audio moves on
         x = x[-skew % self.PACKET:]
+        self.peak = max(math.sqrt((x ** 2).mean()), self.peak * 0.5 ** (seconds / 20))
+        peak = max(self.peak, 1e-9)
+        gain *= max(1, min(self.BOOST, self.LOUD / peak, (self.QUIET / peak) ** 2))  # the square fades the boost in
         while self.owed >= 1:
             self.owed -= 1
             self.tick(self.hear(x, len(x) - int(int(self.owed) * self.TICK * self.RATE)), gain)
@@ -606,7 +611,7 @@ def music(kb, opts=lambda: {}, stop=lambda: False):
     except FileNotFoundError:
         sys.exit("music needs parec (Fedora: pulseaudio-utils, Debian/Ubuntu: pulseaudio-utils)")
     fd, buf, grid = rec.stdout.fileno(), b"", key_grid()
-    peak, shown, bpeak, bshown = 0.05, 0.0, 1.0, [0.0] * BANDS
+    peak, shown, bpeak, bshown = 0.0, 0.0, 1.0, [0.0] * BANDS
     vendor, played = None, 0
     avg, k, t, last_beat, last = 0.0, 0.0, 0.0, 0.0, time.monotonic() - FRAME
     os.set_blocking(fd, False)
@@ -626,7 +631,7 @@ def music(kb, opts=lambda: {}, stop=lambda: False):
             except BlockingIOError:
                 pass
             level = rms(buf[-2048:])
-            peak = max(level, peak * 0.995 ** steps, 0.01)  # auto gain: follows the loudest recent moment
+            peak = max(level, peak * 0.995 ** steps, 0.001)  # auto gain: follows the loudest recent moment
             shown = max(min(1.0, level / peak * gain), shown * fade)  # fast attack, smooth fall
             if shown < 0.03:  # else the first key stays lit long after the music stops
                 shown = 0.0
@@ -636,7 +641,7 @@ def music(kb, opts=lambda: {}, stop=lambda: False):
                 # show the top 4*gain log units (~35 dB at gain 1) under the recent peak
                 bshown = [max(min(1.0, max(0.0, 1 - (bpeak - v) / (4 * gain))), s * fade) for v, s in zip(raw, bshown)]
             now = time.monotonic()
-            if level * gain > avg * 1.5 and level > 0.01 and now - last_beat > 0.15:  # beat: jump above the average
+            if level * gain > avg * 1.5 and level > peak * 0.03 and now - last_beat > 0.15:  # beat: jump above the average
                 k, t, last_beat = 1.0, (t + 0.37) % 1, now
             else:
                 k *= fade
@@ -891,9 +896,39 @@ def selftest():
     assert [cells[KEYS[k]] for k in ("esc", "home", "z", "up", "space")] == [(0, 0), (1, 14), (4, 3), (4, 14), (5, 5)]
     if numpy:
         selftest_vendor(numpy, grid)
+    selftest_volume()
     selftest_dongle()
     selftest_web()
     print("selftest ok")
+
+
+def selftest_volume():
+    """The same beat, loud and 30 dB lower, lights the keys the same."""
+    from types import SimpleNamespace as NS
+
+    class Clock:
+        now = 0.0
+        monotonic = classmethod(lambda c: c.now)
+        sleep = classmethod(lambda c, s: setattr(c, "now", c.now + s + 0.001))
+
+    def light(style, amp):
+        def read(fd, size):  # 0.1 s of a 200 Hz tone every 0.5 s, silence between
+            at = [Clock.now + i / 44100 for i in range(1470)]
+            return array.array("h", (int(amp * math.sin(400 * math.pi * t) * (t % 0.5 < 0.1)) for t in at)).tobytes()
+        frames, Clock.now = [], 0.0
+        g = globals()
+        real = {k: g[k] for k in ("os", "time", "subprocess")}
+        g.update(os=NS(read=read, set_blocking=lambda *a: None), time=Clock, subprocess=NS(
+            PIPE=0, Popen=lambda *a, **k: NS(stdout=NS(fileno=lambda: 0), terminate=lambda: None)))
+        try:
+            music(NS(FADE=0.6, live=lambda c: frames.append(sum(map(sum, c.values())))),
+                  lambda: dict(style=style), lambda: Clock.now > 3)
+        finally:
+            g.update(real)
+        return sum(frames) / len(frames)
+    for style in ("meter", "center", "pulse"):
+        loud, low = light(style, 12000), light(style, 380)
+        assert loud > 1000 and abs(low / loud - 1) < 0.1, (style, loud, low)
 
 
 def selftest_vendor(np, grid):
@@ -919,6 +954,12 @@ def selftest_vendor(np, grid):
         b.advance(b.TICK, t[n - 4096 - 689:n - 689], n - 689, 1)
         b.advance(b.TICK, t[n - 4096:n], n, 1)
     assert np.abs(a.heights - b.heights).max() < 0.15 and a.heights.max() > 0.5
+    # quiet music is raised to the same level, however quiet it is
+    low, normal = VendorMusic(), VendorMusic()
+    for n in range(8192, 20000, 689):
+        low.advance(low.TICK, t[n - 4096:n] // 30, n, 1)
+        normal.advance(normal.TICK, t[n - 4096:n] // 4, n, 1)
+    assert low.heights.max() > 0.5 and np.abs(low.heights - normal.heights).max() < 0.15
     for _ in range(64):
         a.advance(a.TICK, np.zeros(4096, "<i2"), 0, 1)
     assert not any(any(c) for st in ("bars", "rings") for c in render(st, grid, None, vendor=a).values())
